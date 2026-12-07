@@ -1,0 +1,829 @@
+[
+  {
+    "id": "601d7ea5e6b62301",
+    "type": "tab",
+    "label": "Обмін зі станцією",
+    "disabled": false,
+    "info": "C++ надсилає вимірювання й дискретні аварії та опитує чергу через POST /station/commands."
+  },
+  {
+    "id": "601d7ea5e6b62302",
+    "type": "http in",
+    "z": "601d7ea5e6b62301",
+    "name": "Вимірювання рівня й тиску",
+    "url": "/station/measurements",
+    "method": "post",
+    "upload": false,
+    "x": 190,
+    "y": 100,
+    "wires": [["601d7ea5e6b62303"]]
+  },
+  {
+    "id": "601d7ea5e6b62303",
+    "type": "function",
+    "z": "601d7ea5e6b62301",
+    "name": "Зберегти останні вимірювання",
+    "func": "const data = msg.payload\nconst validTag = data?.tag === 'level' || data?.tag === 'pressure'\nif (!validTag || !Number.isFinite(data.value) || typeof data.Alarm !== 'string') {\n    msg.statusCode = 400\n    msg.payload = { error: 'Некоректне вимірювання рівня або тиску' }\n    return [msg, null]\n}\n\nconst measurement = { ...data, Alarm: data.Alarm || 'ALARM_NONE', receivedAt: Date.now() }\nconst key = 'station.' + data.tag\nconst previous = flow.get(key)\nconst occurred = measurement.Alarm !== 'ALARM_NONE' && measurement.Alarm !== previous?.Alarm\nconst alarmEvent = occurred ? { tag: data.tag, Alarm: measurement.Alarm, occurredAt: Date.now() } : null\nflow.set(key, measurement)\nmsg.statusCode = 204\nmsg.payload = ''\nreturn [msg, { topic: data.tag, payload: measurement, alarmKey: data.tag, alarmEvent }]",
+    "outputs": 2,
+    "x": 470,
+    "y": 100,
+    "wires": [["601d7ea5e6b62304"], ["601d7ea5e6b62305", "601d7ea5e6b62311"]]
+  },
+  {
+    "id": "601d7ea5e6b62304",
+    "type": "http response",
+    "z": "601d7ea5e6b62301",
+    "name": "204 / 400",
+    "statusCode": "",
+    "headers": {},
+    "x": 730,
+    "y": 80,
+    "wires": []
+  },
+  {
+    "id": "601d7ea5e6b62305",
+    "type": "debug",
+    "z": "601d7ea5e6b62301",
+    "name": "Тиск і рівень",
+    "active": true,
+    "tosidebar": true,
+    "console": false,
+    "tostatus": false,
+    "complete": "payload",
+    "targetType": "msg",
+    "x": 730,
+    "y": 130,
+    "wires": []
+  },
+  {
+    "id": "601d7ea5e6b62306",
+    "type": "http in",
+    "z": "601d7ea5e6b62301",
+    "name": "Дискретні аварії",
+    "url": "/station/unpredictAlert",
+    "method": "post",
+    "upload": false,
+    "x": 190,
+    "y": 220,
+    "wires": [["601d7ea5e6b62307"]]
+  },
+  {
+    "id": "601d7ea5e6b62307",
+    "type": "function",
+    "z": "601d7ea5e6b62301",
+    "name": "Зберегти стан дискретної аварії",
+    "func": "const data = msg.payload\nconst noAlarm = data?.Alarm === 'ALARM_NONE' || data?.Alarm === ''\nif (typeof data?.tag !== 'string' || !data.tag.trim() || typeof data.active !== 'boolean' || typeof data.Alarm !== 'string' || data.active === noAlarm) {\n    msg.statusCode = 400\n    msg.payload = { error: 'Некоректна подія дискретної аварії' }\n    return [msg, null]\n}\n\nconst event = { ...data, Alarm: noAlarm ? 'ALARM_NONE' : data.Alarm }\nconst alarms = flow.get('station.digitalAlarms') || []\nconst previous = alarms.find(alarm => alarm.tag === data.tag)\nconst occurred = event.active && event.Alarm !== previous?.Alarm\nconst alarmEvent = occurred ? { tag: data.tag, Alarm: event.Alarm, occurredAt: Date.now() } : null\nflow.set('station.digitalAlarms', [...alarms.filter(alarm => alarm.tag !== data.tag), event])\nmsg.statusCode = 204\nmsg.payload = ''\nreturn [msg, { topic: data.tag, payload: event, alarmKey: 'digital:' + data.tag, alarmEvent }]",
+    "outputs": 2,
+    "x": 470,
+    "y": 220,
+    "wires": [["601d7ea5e6b62308"], ["601d7ea5e6b62309", "601d7ea5e6b62311"]]
+  },
+  {
+    "id": "601d7ea5e6b62308",
+    "type": "http response",
+    "z": "601d7ea5e6b62301",
+    "name": "204 / 400",
+    "statusCode": "",
+    "headers": {},
+    "x": 730,
+    "y": 200,
+    "wires": []
+  },
+  {
+    "id": "601d7ea5e6b62309",
+    "type": "debug",
+    "z": "601d7ea5e6b62301",
+    "name": "Стан дискретних аварій",
+    "active": true,
+    "tosidebar": true,
+    "console": false,
+    "tostatus": false,
+    "complete": "payload",
+    "targetType": "msg",
+    "x": 760,
+    "y": 250,
+    "wires": []
+  },
+  {
+    "id": "601d7ea5e6b6230b",
+    "type": "function",
+    "z": "601d7ea5e6b62301",
+    "name": "Додати команду в чергу",
+    "func": "const command = msg.topic === 'SET_PRESSURE' ? msg.topic : msg.payload\nif (typeof command !== 'string' || !command.trim()) return null\n\nconst id = Math.max(Date.now() * 1000, (flow.get('station.lastCommandId') || 0) + 1)\nif (!Number.isSafeInteger(id)) {\n    node.error('Вичерпано діапазон ID команд')\n    return null\n}\nconst entry = { id, command }\nif (command === 'SET_PRESSURE') {\n    const value = msg.payload?.target\n    const target = typeof value === 'number' || typeof value === 'string' ? Number(value) : NaN\n    if (!Number.isFinite(target) || target < 0.1 || target > 7) {\n        flow.set('station.lastCommandId', id)\n        flow.set('station.lastCommandResult', { id, command, status: 'invalid_target' })\n        return { topic: 'command_rejected' }\n    }\n    entry.target = target\n}\n\nconst emergency = command === 'EMERGENCY_VENT' || command === 'EMERGENCY_STOP'\nconst queue = emergency ? [] : flow.get('station.commandQueue') || []\nif (command === 'ACK_ALARM') {\n    const latest = (flow.get('station.alarmHistory') || [])[0]?.id || 0\n    const acknowledged = flow.get('station.acknowledgedAlarmId') || 0\n    if (latest <= acknowledged || queue.some(item => item.command === command)) return null\n    entry.ackThroughId = latest\n}\nqueue.push(entry)\nflow.set('station.commandQueue', queue)\nflow.set('station.lastCommandId', id)\nreturn { topic: 'command_queued' }",
+    "outputs": 1,
+    "x": 470,
+    "y": 320,
+    "wires": [
+      [
+        "601d7ea5e6b62311"
+      ]
+    ]
+  },
+  {
+    "id": "601d7ea5e6b6230c",
+    "type": "http in",
+    "z": "601d7ea5e6b62301",
+    "name": "Опитування команд C++",
+    "url": "/station/commands",
+    "method": "post",
+    "upload": false,
+    "x": 190,
+    "y": 400,
+    "wires": [["601d7ea5e6b6230d"]]
+  },
+  {
+    "id": "601d7ea5e6b6230d",
+    "type": "function",
+    "z": "601d7ea5e6b62301",
+    "name": "Прийняти результат і видати команду",
+    "func": "const results = msg.payload?.command_results\nif (!Array.isArray(results) || results.length > 1 || results.some(result => !Number.isSafeInteger(result?.id) || result.id < 1 || typeof result.status !== 'string' || !result.status)) {\n    msg.statusCode = 400\n    msg.payload = { error: 'Некоректний результат команди' }\n    return [msg, null]\n}\n\nconst queue = flow.get('station.commandQueue') || []\nconst result = results[0]\nlet debug = null\nif (result && queue[0]?.id === result.id) {\n    const { command, ackThroughId } = queue.shift()\n    flow.set('station.commandQueue', queue)\n    flow.set('station.lastCommandResult', { ...result, command })\n    const alarmAcknowledged = command === 'ACK_ALARM' && result.status === 'accepted' && Number.isSafeInteger(ackThroughId)\n    if (alarmAcknowledged) {\n        const acknowledged = flow.get('station.acknowledgedAlarmId') || 0\n        const acknowledgedAt = Date.now()\n        const history = flow.get('station.alarmHistory') || []\n        flow.set('station.acknowledgedAlarmId', Math.max(acknowledged, ackThroughId))\n        flow.set('station.alarmHistory', history.map(event =>\n            event.id <= ackThroughId && !event.acknowledgedAt ? { ...event, acknowledgedAt } : event\n        ))\n    }\n    debug = { topic: 'command_result', payload: result, alarmAcknowledged }\n}\n\nmsg.statusCode = 204\nmsg.payload = ''\nif (queue.length) {\n    const { ackThroughId, ...command } = queue[0]\n    msg.statusCode = 200\n    msg.payload = { commands: [command] }\n}\nreturn [msg, debug]",
+    "outputs": 2,
+    "x": 480,
+    "y": 400,
+    "wires": [["601d7ea5e6b6230e"], ["601d7ea5e6b6230f", "601d7ea5e6b62311"]]
+  },
+  {
+    "id": "601d7ea5e6b6230e",
+    "type": "http response",
+    "z": "601d7ea5e6b62301",
+    "name": "200 / 204 / 400",
+    "statusCode": "",
+    "headers": {},
+    "x": 750,
+    "y": 380,
+    "wires": []
+  },
+  {
+    "id": "601d7ea5e6b6230f",
+    "type": "debug",
+    "z": "601d7ea5e6b62301",
+    "name": "Результат команди",
+    "active": true,
+    "tosidebar": true,
+    "console": false,
+    "tostatus": false,
+    "complete": "payload",
+    "targetType": "msg",
+    "x": 760,
+    "y": 430,
+    "wires": []
+  },
+  {
+    "id": "601d7ea5e6b62310",
+    "type": "inject",
+    "z": "601d7ea5e6b62301",
+    "name": "Початковий стан панелі",
+    "props": [
+      {
+        "p": "payload"
+      },
+      {
+        "p": "topic",
+        "vt": "str"
+      }
+    ],
+    "repeat": "",
+    "once": true,
+    "onceDelay": 0.2,
+    "payload": "",
+    "payloadType": "str",
+    "x": 760,
+    "y": 540,
+    "wires": [
+      [
+        "601d7ea5e6b62311"
+      ]
+    ],
+    "topic": "dashboard_init"
+  },
+  {
+    "id": "601d7ea5e6b62311",
+    "type": "function",
+    "z": "601d7ea5e6b62301",
+    "name": "Оновити панель",
+    "func": "const diagnostic = {\n    PT_WIRE_BREAK: 'Обрив лінії датчика тиску',\n    LT_WIRE_BREAK: 'Обрив лінії датчика рівня',\n    READ_FAILED: 'Помилка читання Modbus',\n    OUT_OF_RANGE: 'Сигнал поза діапазоном',\n    LEAKAGE: 'Протікання виявлено',\n    OVERPRESSURE: 'Спрацював захист від надлишкового тиску'\n}\nconst alarmSources = {\n    pressure: 'Датчик тиску',\n    level: 'Датчик рівня',\n    leakage: 'Протікання · DI1',\n    overpressure: 'Надлишковий тиск · DI2'\n}\n\nfunction diagnosticText(data) {\n    const alarm = data?.Alarm\n    if (!alarm || alarm === 'ALARM_NONE') return ''\n    return Object.hasOwn(diagnostic, alarm) ? diagnostic[alarm] : alarm\n}\n\nconst now = Date.now()\nconst freshnessMs = 3000\nconst gaugeColors = { normal: '#34312e', alarm: '#a82d3c', waiting: '#66625c' }\nconst pressureSegments = [\n    { from: 0, color: gaugeColors.normal, text: '', textType: 'label' },\n    { from: 6, color: '#b26a0b', text: '', textType: 'label' },\n    { from: 8, color: gaugeColors.alarm, text: '', textType: 'label' }\n]\n\nfunction readingState(data, expectUpdates) {\n    if (!data) return { state: 'waiting', text: 'Очікування даних' }\n    const issue = diagnosticText(data)\n    if (issue) return { state: 'alarm', text: issue }\n    if (expectUpdates && now - data.receivedAt >= freshnessMs)\n        return { state: 'waiting', text: 'Дані застаріли' }\n    return { state: 'normal', text: 'Норма' }\n}\n\nfunction measurement(data, label, gtype, status, normalSegments) {\n    const singleSegment = [{ from: 0, color: gaugeColors[status.state], text: '', textType: 'label' }]\n    const segments = status.state === 'normal' ? (normalSegments ?? singleSegment) : singleSegment\n    if (status.state !== 'normal') {\n        return { payload: 0, ui_update: { gtype: 'gauge-tile', label: label + ' · ' + status.text, segments } }\n    }\n    return { payload: Math.round(data.value * 100) / 100, ui_update: { gtype, label, segments } }\n}\n\nconst pressure = flow.get('station.pressure')\nconst target = pressure?.target\nconst emergencyVenting = !Number.isFinite(target) && pressure?.outputs?.[3] === true\nconst emergencyActions = [{ visible: !emergencyVenting }, { visible: emergencyVenting }]\nconst queue = flow.get('station.commandQueue') || []\nconst emergencyPending = queue.some(({command}) => command === 'EMERGENCY_STOP' || command === 'EMERGENCY_VENT')\nconst outputsFresh = now - pressure?.receivedAt < freshnessMs\n\nfunction outputSwitch(index, label, on, off) {\n    const state = pressure?.outputs?.[index]\n    const known = outputsFresh && typeof state === 'boolean'\n    const pending = emergencyPending || queue.some(({command}) => command === on || command === off)\n    return {\n        payload: state === true,\n        enabled: !pending && (known || state === true),\n        ui_update: { label: known ? label : label + ' · Стан невідомий' }\n    }\n}\n\nconst switches = [\n    outputSwitch(0, 'Подача води · DO1', 'START_MAIN', 'STOP_MAIN'),\n    outputSwitch(1, 'Злив води · DO2', 'OPEN_DRAIN', 'CLOSE_DRAIN')\n]\n\nconst level = flow.get('station.level')\nconst digitalAlarms = flow.get('station.digitalAlarms') || []\nconst leakage = digitalAlarms.find(alarm => alarm.tag === 'leakage')\nconst overpressure = digitalAlarms.find(alarm => alarm.tag === 'overpressure')\nconst activeAlarmIds = flow.get('station.activeAlarmIds') || {}\nconst acknowledgedAlarmId = flow.get('station.acknowledgedAlarmId') || 0\nlet history = flow.get('station.alarmHistory') || []\n\nif (msg.alarmEvent) {\n    const { tag, occurredAt } = msg.alarmEvent\n    const entry = {\n        id: (history[0]?.id ?? 0) + 1,\n        source: Object.hasOwn(alarmSources, tag) ? alarmSources[tag] : tag,\n        text: diagnosticText(msg.alarmEvent),\n        occurredAt\n    }\n    history = [entry, ...history.slice(0, 99)]\n    flow.set('station.alarmHistory', history)\n    activeAlarmIds[msg.alarmKey] = entry.id\n    flow.set('station.activeAlarmIds', activeAlarmIds)\n} else if (msg.alarmKey && msg.payload?.Alarm === 'ALARM_NONE' && Object.hasOwn(activeAlarmIds, msg.alarmKey)) {\n    delete activeAlarmIds[msg.alarmKey]\n    flow.set('station.activeAlarmIds', activeAlarmIds)\n}\n\nfunction lamp(label, key, status) {\n    const eventId = activeAlarmIds[key] ?? history.find(event => event.source === label && event.text === status.text)?.id\n    return { label, ...status, acknowledged: status.state === 'alarm' && eventId <= acknowledgedAlarmId }\n}\n\nconst pressureStatus = readingState(pressure, true)\nconst levelStatus = readingState(level, true)\nconst pressureGauge = measurement(pressure, 'Тиск', 'gauge-34', pressureStatus, pressureSegments)\nconst levelSegments = [{ from: 0, color: '#4a9299', text: '', textType: 'label' }]\nconst levelGauge = measurement(level, 'Рівень', 'gauge-tank', levelStatus, levelSegments)\nconst alarmLamps = [\n    lamp(alarmSources.pressure, 'pressure', pressureStatus),\n    lamp(alarmSources.level, 'level', levelStatus),\n    lamp(alarmSources.leakage, 'digital:leakage', readingState(leakage, false)),\n    lamp(alarmSources.overpressure, 'digital:overpressure', readingState(overpressure, false))\n]\nconst deviceLamps = [\n    'Подача води · DO1', 'Злив води · DO2', 'Набір тиску · DO3', 'Скидання тиску · DO4'\n].map((label, index) => {\n    const value = pressure?.outputs?.[index]\n    const known = outputsFresh && typeof value === 'boolean'\n    return {\n        label,\n        state: known && value ? 'on' : 'off',\n        text: known ? (value ? 'Увімкнено' : 'Вимкнено') : 'Стан невідомий'\n    }\n})\nconst statusPanel = {\n    payload: [\n        { id: 'alarms', title: 'Стан аварій', lamps: alarmLamps },\n        { id: 'devices', title: 'Стан пристроїв', lamps: deviceLamps }\n    ]\n}\nconst ackButton = {\n    enabled: (history[0]?.id || 0) > acknowledgedAlarmId && !queue.some(item => item.command === 'ACK_ALARM')\n}\nconst refreshHistory = msg.alarmEvent || msg.alarmAcknowledged || msg.topic === 'dashboard_init'\nconst historyMessage = refreshHistory ? { payload: history } : null\n\nif (msg.topic === 'dashboard_tick')\n    return [pressureGauge, levelGauge, statusPanel, null, null, null, ...switches, ...emergencyActions, ackButton]\n\nconst commandLabels = {\n    EMERGENCY_STOP: 'Екстрене вимкнення',\n    EMERGENCY_VENT: 'Екстрене скидання',\n    SET_PRESSURE: 'Задати тиск',\n    START_MAIN: 'Увімкнути подачу води',\n    STOP_MAIN: 'Вимкнути подачу води',\n    OPEN_DRAIN: 'Відкрити злив води',\n    CLOSE_DRAIN: 'Закрити злив води',\n    CLOSE_VENT: 'Завершити екстрене скидання',\n    ACK_ALARM: 'Квитувати аварії'\n}\nconst resultLabels = {\n    accepted: 'Прийнято C++',\n    invalid_target: 'Введіть тиск від 0,1 до 7 бар',\n    settings_unavailable: 'Не вдалося зберегти уставку',\n    blocked: 'Заблоковано умовами станції',\n    unavailable: 'Помилка обміну Modbus',\n    unknown_command: 'Невідома команда',\n    not_implemented: 'Виконання ще не реалізовано'\n}\n\nconst pending = queue[0]\nconst result = flow.get('station.lastCommandResult')\nlet commandText = 'Ще немає результату'\nif (pending) {\n    const label = Object.hasOwn(commandLabels, pending.command) ? commandLabels[pending.command] : pending.command\n    commandText = label + ' · Очікує відповіді C++'\n} else if (result) {\n    const label = Object.hasOwn(resultLabels, result.status) ? resultLabels[result.status] : result.status\n    const command = Object.hasOwn(commandLabels, result.command) ? commandLabels[result.command] : result.command\n    commandText = (command ? command + ' · ' : '') + label + ' · ID ' + result.id\n}\n\nlet targetText = pressure ? 'Регулювання призупинено' : 'Очікування даних'\nif (Number.isFinite(target)) {\n    const format = value => value.toLocaleString('uk-UA', { maximumFractionDigits: 3 })\n    targetText = format(target) + ' бар · ' + format(target * 0.95) + '–' + format(Math.min(7, target * 1.05)) + ' бар'\n}\n\nreturn [\n    pressureGauge,\n    levelGauge,\n    statusPanel,\n    { payload: commandText },\n    historyMessage,\n    { payload: targetText },\n    ...switches,\n    ...emergencyActions,\n    ackButton\n]",
+    "outputs": 11,
+    "x": 1030,
+    "y": 260,
+    "wires": [
+      [
+        "601d7ea5e6b62312"
+      ],
+      [
+        "601d7ea5e6b62313"
+      ],
+      [
+        "601d7ea5e6b62314"
+      ],
+      [
+        "601d7ea5e6b62315"
+      ],
+      [
+        "601d7ea5e6b62324"
+      ],
+      [
+        "601d7ea5e6b62329"
+      ],
+      [
+        "601d7ea5e6b6231e"
+      ],
+      [
+        "601d7ea5e6b6231f"
+      ],
+      [
+        "601d7ea5e6b62327"
+      ],
+      [
+        "601d7ea5e6b62320"
+      ],
+      [
+        "601d7ea5e6b62322"
+      ]
+    ]
+  },
+  {
+    "id": "601d7ea5e6b62312",
+    "type": "ui-gauge",
+    "z": "601d7ea5e6b62301",
+    "name": "Тиск",
+    "group": "601d7ea5e6b6231a",
+    "order": 1,
+    "width": 3,
+    "height": 4,
+    "value": "payload",
+    "valueType": "msg",
+    "gtype": "gauge-34",
+    "gstyle": "needle",
+    "title": "Тиск",
+    "alwaysShowTitle": false,
+    "floatingTitlePosition": "top-left",
+    "units": "бар",
+    "icon": "",
+    "prefix": "",
+    "suffix": "",
+    "segments": [
+      {
+        "from": 0,
+        "color": "#34312e",
+        "text": "",
+        "textType": "label"
+      },
+      {
+        "from": 6,
+        "color": "#b26a0b",
+        "text": "",
+        "textType": "label"
+      },
+      {
+        "from": 8,
+        "color": "#a82d3c",
+        "text": "",
+        "textType": "label"
+      }
+    ],
+    "min": 0,
+    "max": 10,
+    "sizeThickness": 16,
+    "sizeGap": 4,
+    "sizeKeyThickness": 8,
+    "styleRounded": true,
+    "styleGlow": false,
+    "className": "station-measurement",
+    "x": 1260,
+    "y": 190,
+    "wires": []
+  },
+  {
+    "id": "601d7ea5e6b62313",
+    "type": "ui-gauge",
+    "z": "601d7ea5e6b62301",
+    "name": "Рівень",
+    "group": "601d7ea5e6b6231a",
+    "order": 2,
+    "width": 3,
+    "height": 4,
+    "value": "payload",
+    "valueType": "msg",
+    "gtype": "gauge-tank",
+    "gstyle": "needle",
+    "title": "Рівень",
+    "alwaysShowTitle": false,
+    "floatingTitlePosition": "top-left",
+    "units": "%",
+    "icon": "",
+    "prefix": "",
+    "suffix": "",
+    "segments": [
+      {
+        "from": 0,
+        "color": "#4a9299",
+        "text": "",
+        "textType": "label"
+      }
+    ],
+    "min": 0,
+    "max": 100,
+    "sizeThickness": 16,
+    "sizeGap": 4,
+    "sizeKeyThickness": 8,
+    "styleRounded": true,
+    "styleGlow": false,
+    "className": "station-measurement",
+    "x": 1260,
+    "y": 235,
+    "wires": []
+  },
+  {
+    "id": "601d7ea5e6b62314",
+    "type": "ui-template",
+    "z": "601d7ea5e6b62301",
+    "group": "601d7ea5e6b6231b",
+    "page": "",
+    "ui": "",
+    "name": "Лампочки станції",
+    "order": 1,
+    "width": 0,
+    "height": 0,
+    "head": "",
+    "format": "<template>\n    <div v-if=\"msg?.payload\" class=\"station-status-panel\">\n        <section v-for=\"section in msg.payload\" :key=\"section.id\" :aria-labelledby=\"'station-status-' + section.id\">\n            <h2 :id=\"'station-status-' + section.id\">{{ section.title }}</h2>\n            <ul class=\"station-status-lamps\" :class=\"section.id\" :aria-label=\"section.title\">\n                <li v-for=\"lamp in section.lamps\" :key=\"lamp.label\">\n                    <span class=\"station-status-light\" :class=\"lamp.state\" aria-hidden=\"true\"></span>\n                    <div>\n                        <strong>{{ lamp.label }}</strong>\n                        <span class=\"station-status-text\">{{ lamp.text }}</span>\n                        <span v-if=\"lamp.acknowledged\" class=\"station-alarm-ack\">Квитовано</span>\n                    </div>\n                </li>\n            </ul>\n        </section>\n    </div>\n</template>",
+    "storeOutMessages": false,
+    "passthru": false,
+    "resendOnRefresh": false,
+    "templateScope": "local",
+    "className": "",
+    "x": 1260,
+    "y": 280,
+    "wires": [
+      []
+    ]
+  },
+  {
+    "id": "601d7ea5e6b62315",
+    "type": "ui-text",
+    "z": "601d7ea5e6b62301",
+    "group": "601d7ea5e6b6231c",
+    "order": 7,
+    "width": 0,
+    "height": 0,
+    "name": "Результат",
+    "label": "Результат",
+    "format": "{{msg.payload}}",
+    "layout": "row-spread",
+    "style": false,
+    "font": "Helvetica",
+    "fontSize": 14,
+    "color": "#17343f",
+    "wrapText": true,
+    "className": "station-summary",
+    "value": "payload",
+    "valueType": "msg",
+    "x": 1260,
+    "y": 325,
+    "wires": []
+  },
+  {
+    "id": "601d7ea5e6b62317",
+    "type": "ui-base",
+    "name": "Насосна станція",
+    "path": "/station-dashboard",
+    "appIcon": "",
+    "includeClientData": false,
+    "acceptsClientConfig": [],
+    "showPathInSidebar": false,
+    "headerContent": "page",
+    "navigationStyle": "default",
+    "titleBarStyle": "default",
+    "showReconnectNotification": false,
+    "notificationDisplayTime": 1,
+    "showDisconnectNotification": true,
+    "allowInstall": false
+  },
+  {
+    "id": "601d7ea5e6b62318",
+    "type": "ui-page",
+    "name": "Насосна станція",
+    "ui": "601d7ea5e6b62317",
+    "path": "/overview",
+    "icon": "home",
+    "layout": "grid",
+    "theme": "601d7ea5e6b62319",
+    "breakpoints": [
+      {
+        "name": "Default",
+        "px": 0,
+        "cols": 3
+      },
+      {
+        "name": "Tablet",
+        "px": 576,
+        "cols": 6
+      },
+      {
+        "name": "Desktop",
+        "px": 768,
+        "cols": 9
+      }
+    ],
+    "order": 1,
+    "className": "station-overview",
+    "visible": "true",
+    "disabled": "false"
+  },
+  {
+    "id": "601d7ea5e6b62319",
+    "type": "ui-theme",
+    "name": "Панель станції",
+    "colors": {
+      "surface": "#ffffff",
+      "primary": "#34312e",
+      "bgPage": "#f5f3ef",
+      "groupBg": "#ffffff",
+      "groupOutline": "#ded9d1"
+    },
+    "sizes": {
+      "density": "default",
+      "pagePadding": "clamp(12px, 2vw, 24px)",
+      "groupGap": "16px",
+      "groupBorderRadius": "14px",
+      "widgetGap": "10px"
+    }
+  },
+  {
+    "id": "601d7ea5e6b6231a",
+    "type": "ui-group",
+    "name": "Останні вимірювання",
+    "page": "601d7ea5e6b62318",
+    "width": 6,
+    "height": 1,
+    "order": 2,
+    "showTitle": true,
+    "className": "",
+    "visible": true,
+    "disabled": false,
+    "groupType": "default"
+  },
+  {
+    "id": "601d7ea5e6b6231b",
+    "type": "ui-group",
+    "name": "Стан станції",
+    "page": "601d7ea5e6b62318",
+    "width": 9,
+    "height": 1,
+    "order": 1,
+    "showTitle": false,
+    "className": "",
+    "visible": true,
+    "disabled": false,
+    "groupType": "default"
+  },
+  {
+    "id": "601d7ea5e6b6231c",
+    "type": "ui-group",
+    "name": "Керування",
+    "page": "601d7ea5e6b62318",
+    "width": 6,
+    "height": 1,
+    "order": 3,
+    "showTitle": true,
+    "className": "",
+    "visible": true,
+    "disabled": false,
+    "groupType": "default"
+  },
+  {
+    "id": "601d7ea5e6b6231d",
+    "type": "ui-button",
+    "z": "601d7ea5e6b62301",
+    "group": "601d7ea5e6b6231c",
+    "name": "Екстрене вимкнення",
+    "label": "Екстрене вимкнення",
+    "order": 1,
+    "width": 3,
+    "height": 1,
+    "emulateClick": false,
+    "tooltip": "",
+    "className": "",
+    "icon": "",
+    "iconPosition": "left",
+    "payload": "EMERGENCY_STOP",
+    "payloadType": "str",
+    "topic": "",
+    "topicType": "str",
+    "buttonColor": "#b4232f",
+    "textColor": "#ffffff",
+    "iconColor": "",
+    "enableClick": true,
+    "enablePointerdown": false,
+    "enablePointerup": false,
+    "x": 190,
+    "y": 580,
+    "wires": [
+      [
+        "601d7ea5e6b6230b"
+      ]
+    ]
+  },
+  {
+    "id": "601d7ea5e6b6231e",
+    "type": "ui-switch",
+    "z": "601d7ea5e6b62301",
+    "group": "601d7ea5e6b6231c",
+    "name": "Подача води · DO1",
+    "label": "Подача води · DO1",
+    "order": 3,
+    "width": 3,
+    "height": 1,
+    "passthru": false,
+    "decouple": true,
+    "topic": "",
+    "topicType": "str",
+    "style": "",
+    "className": "",
+    "layout": "row-spread",
+    "clickableArea": "line",
+    "onvalue": "START_MAIN",
+    "onvalueType": "str",
+    "onicon": "",
+    "oncolor": "",
+    "offvalue": "STOP_MAIN",
+    "offvalueType": "str",
+    "officon": "",
+    "offcolor": "",
+    "x": 190,
+    "y": 620,
+    "wires": [
+      [
+        "601d7ea5e6b6230b"
+      ]
+    ]
+  },
+  {
+    "id": "601d7ea5e6b6231f",
+    "type": "ui-switch",
+    "z": "601d7ea5e6b62301",
+    "group": "601d7ea5e6b6231c",
+    "name": "Злив води · DO2",
+    "label": "Злив води · DO2",
+    "order": 4,
+    "width": 3,
+    "height": 1,
+    "passthru": false,
+    "decouple": true,
+    "topic": "",
+    "topicType": "str",
+    "style": "",
+    "className": "",
+    "layout": "row-spread",
+    "clickableArea": "line",
+    "onvalue": "OPEN_DRAIN",
+    "onvalueType": "str",
+    "onicon": "",
+    "oncolor": "",
+    "offvalue": "CLOSE_DRAIN",
+    "offvalueType": "str",
+    "officon": "",
+    "offcolor": "",
+    "x": 190,
+    "y": 660,
+    "wires": [
+      [
+        "601d7ea5e6b6230b"
+      ]
+    ]
+  },
+  {
+    "id": "601d7ea5e6b62320",
+    "type": "ui-button",
+    "z": "601d7ea5e6b62301",
+    "group": "601d7ea5e6b6231c",
+    "name": "Завершити екстрене скидання",
+    "label": "Завершити екстрене скидання",
+    "order": 2,
+    "width": 3,
+    "height": 1,
+    "emulateClick": false,
+    "tooltip": "",
+    "className": "",
+    "icon": "",
+    "iconPosition": "left",
+    "payload": "CLOSE_VENT",
+    "payloadType": "str",
+    "topic": "",
+    "topicType": "str",
+    "buttonColor": "#b4232f",
+    "textColor": "#ffffff",
+    "iconColor": "",
+    "enableClick": true,
+    "enablePointerdown": false,
+    "enablePointerup": false,
+    "x": 190,
+    "y": 700,
+    "wires": [
+      [
+        "601d7ea5e6b6230b"
+      ]
+    ]
+  },
+  {
+    "id": "601d7ea5e6b62322",
+    "type": "ui-button",
+    "z": "601d7ea5e6b62301",
+    "group": "601d7ea5e6b62323",
+    "name": "Квитувати аварії",
+    "label": "Квитувати аварії",
+    "order": 1,
+    "width": 0,
+    "height": 1,
+    "emulateClick": false,
+    "tooltip": "",
+    "className": "",
+    "icon": "",
+    "iconPosition": "left",
+    "payload": "ACK_ALARM",
+    "payloadType": "str",
+    "topic": "",
+    "topicType": "str",
+    "buttonColor": "#34312e",
+    "textColor": "#ffffff",
+    "iconColor": "",
+    "enableClick": true,
+    "enablePointerdown": false,
+    "enablePointerup": false,
+    "x": 190,
+    "y": 780,
+    "wires": [
+      [
+        "601d7ea5e6b6230b"
+      ]
+    ]
+  },
+  {
+    "id": "601d7ea5e6b62323",
+    "type": "ui-group",
+    "name": "Журнал аварій",
+    "page": "601d7ea5e6b62318",
+    "width": 3,
+    "height": 1,
+    "order": 4,
+    "showTitle": true,
+    "className": "station-alarm-feed-panel",
+    "visible": true,
+    "disabled": false,
+    "groupType": "default"
+  },
+  {
+    "id": "601d7ea5e6b62324",
+    "type": "ui-template",
+    "z": "601d7ea5e6b62301",
+    "group": "601d7ea5e6b62323",
+    "page": "",
+    "ui": "",
+    "name": "Стрічка аварій",
+    "order": 2,
+    "width": 0,
+    "height": 0,
+    "head": "",
+    "format": "<template>\n    <ol v-if=\"msg?.payload?.length\" class=\"station-alarm-feed\" aria-label=\"Журнал аварій\" tabindex=\"0\">\n        <li v-for=\"event in msg.payload\" :key=\"event.id\">\n            <div class=\"station-alarm-entry-header\">\n                <strong>{{ event.source }}</strong>\n                <time :datetime=\"new Date(event.occurredAt).toISOString()\">{{ formatTime(event.occurredAt) }}</time>\n            </div>\n            <div>{{ event.text }}</div>\n            <div class=\"station-alarm-entry-ack\" :class=\"{ acknowledged: event.acknowledgedAt }\">\n                <template v-if=\"event.acknowledgedAt\">\n                    Квитовано <time :datetime=\"new Date(event.acknowledgedAt).toISOString()\">{{ formatTime(event.acknowledgedAt) }}</time>\n                </template>\n                <template v-else>Не квитовано</template>\n            </div>\n        </li>\n    </ol>\n    <p v-else class=\"station-alarm-feed-empty\">Аварій ще не зафіксовано</p>\n</template>\n\n<script>\nexport default {\n    methods: {\n        formatTime(timestamp) {\n            return new Date(timestamp).toLocaleString('uk-UA', { timeZone: 'Europe/Kyiv' })\n        }\n    }\n}\n</script>",
+    "storeOutMessages": false,
+    "passthru": false,
+    "resendOnRefresh": false,
+    "templateScope": "local",
+    "className": "",
+    "x": 1260,
+    "y": 370,
+    "wires": [
+      []
+    ]
+  },
+  {
+    "id": "601d7ea5e6b62327",
+    "type": "ui-button",
+    "z": "601d7ea5e6b62301",
+    "group": "601d7ea5e6b6231c",
+    "name": "Екстрене скидання",
+    "label": "Екстрене скидання",
+    "order": 2,
+    "width": 3,
+    "height": 1,
+    "emulateClick": false,
+    "tooltip": "",
+    "className": "",
+    "icon": "",
+    "iconPosition": "left",
+    "payload": "EMERGENCY_VENT",
+    "payloadType": "str",
+    "topic": "",
+    "topicType": "str",
+    "buttonColor": "#b4232f",
+    "textColor": "#ffffff",
+    "iconColor": "",
+    "enableClick": true,
+    "enablePointerdown": false,
+    "enablePointerup": false,
+    "x": 190,
+    "y": 900,
+    "wires": [
+      [
+        "601d7ea5e6b6230b"
+      ]
+    ]
+  },
+  {
+    "id": "601d7ea5e6b62328",
+    "type": "ui-template",
+    "z": "601d7ea5e6b62301",
+    "group": "601d7ea5e6b6231c",
+    "page": "",
+    "ui": "",
+    "name": "Уставка тиску",
+    "order": 5,
+    "width": 0,
+    "height": 0,
+    "head": "",
+    "format": "<template>\n    <form class=\"station-pressure-target-form\" @submit.prevent=\"applyTarget\">\n        <div class=\"station-pressure-target-heading\">\n            <label for=\"station-pressure-target\">Уставка тиску</label>\n            <span id=\"station-pressure-target-range\">0,1–7 бар</span>\n        </div>\n        <div class=\"station-pressure-target-fields\">\n            <input id=\"station-pressure-target\" v-model.number=\"draft\" type=\"number\"\n                   aria-describedby=\"station-pressure-target-range\" inputmode=\"decimal\" min=\"0.1\" max=\"7\" step=\"any\" required>\n            <v-btn type=\"submit\" color=\"primary\" :disabled=\"!validTarget\">Задати тиск</v-btn>\n        </div>\n    </form>\n</template>\n\n<script>\nexport default {\n    data() {\n        return { draft: '' }\n    },\n    computed: {\n        validTarget() {\n            return Number.isFinite(this.draft) && this.draft >= 0.1 && this.draft <= 7\n        }\n    },\n    methods: {\n        applyTarget() {\n            if (this.validTarget)\n                this.send({ topic: 'SET_PRESSURE', payload: { target: this.draft } })\n        }\n    }\n}\n</script>",
+    "storeOutMessages": false,
+    "passthru": false,
+    "resendOnRefresh": false,
+    "templateScope": "local",
+    "className": "",
+    "x": 190,
+    "y": 940,
+    "wires": [
+      [
+        "601d7ea5e6b6230b"
+      ]
+    ]
+  },
+  {
+    "id": "601d7ea5e6b62329",
+    "type": "ui-text",
+    "z": "601d7ea5e6b62301",
+    "group": "601d7ea5e6b6231c",
+    "order": 6,
+    "width": 0,
+    "height": 0,
+    "name": "Активна уставка тиску",
+    "label": "Активна уставка",
+    "format": "{{msg.payload}}",
+    "layout": "row-spread",
+    "style": false,
+    "font": "Helvetica",
+    "fontSize": 14,
+    "color": "#17343f",
+    "wrapText": true,
+    "className": "station-summary",
+    "value": "payload",
+    "valueType": "msg",
+    "x": 1260,
+    "y": 410,
+    "wires": []
+  },
+  {
+    "id": "601d7ea5e6b6232a",
+    "type": "inject",
+    "z": "601d7ea5e6b62301",
+    "name": "Перевіряти свіжість стану виходів",
+    "props": [
+      {
+        "p": "topic",
+        "vt": "str"
+      }
+    ],
+    "repeat": "1",
+    "crontab": "",
+    "once": false,
+    "onceDelay": 0.1,
+    "topic": "dashboard_tick",
+    "x": 770,
+    "y": 580,
+    "wires": [
+      [
+        "601d7ea5e6b62311"
+      ]
+    ]
+  },
+  {
+    "id": "601d7ea5e6b6232b",
+    "type": "ui-template",
+    "z": "601d7ea5e6b62301",
+    "group": "",
+    "page": "601d7ea5e6b62318",
+    "ui": "",
+    "name": "Стиль панелі",
+    "order": 0,
+    "width": 0,
+    "height": 0,
+    "head": "",
+    "format": ".station-overview {\n    --station-ink: #292622;\n    --station-muted: #625d56;\n    --station-accent: #34312e;\n    --station-line: #e2ded7;\n    --station-inset: #f7f5f2;\n    --station-radius: 10px;\n    --station-padding: 18px;\n    --station-font: system-ui, -apple-system, \"Segoe UI\", sans-serif;\n    max-width: 1480px;\n    margin-inline: auto;\n    color: var(--station-ink);\n    font-family: var(--station-font);\n}\n\n.nrdb-app:has(.station-overview) .v-app-bar {\n    background: #34312e;\n    color: #faf8f5;\n    font-family: system-ui, -apple-system, \"Segoe UI\", sans-serif;\n    box-shadow: 0 2px 8px #29262224 !important;\n}\n\n.nrdb-app:has(.station-overview) .v-toolbar-title {\n    font-size: 1.125rem;\n    font-weight: 650;\n}\n\n.station-overview .nrdb-ui-group > .v-card {\n    color: var(--station-ink);\n    box-shadow: 0 2px 8px #2926220b;\n}\n\n.station-overview .v-card-item {\n    padding: 14px var(--station-padding) 10px;\n}\n\n.station-overview .v-card-text {\n    padding-inline: var(--station-padding);\n    padding-bottom: var(--station-padding);\n}\n\n.station-overview .v-card-title,\n.station-overview .station-status-panel h2 {\n    color: var(--station-ink);\n    font-size: 1.0625rem;\n    font-weight: 650;\n    line-height: 1.35;\n    letter-spacing: 0;\n}\n\n.station-overview .v-btn {\n    border-radius: var(--station-radius);\n    box-shadow: none;\n    font-size: .875rem;\n    font-weight: 650;\n    letter-spacing: 0;\n    line-height: 1.2;\n    text-transform: none;\n}\n\n.station-overview .v-btn__content {\n    min-width: 0;\n    white-space: normal;\n    text-align: center;\n}\n\n.station-overview .v-btn--disabled {\n    background-color: #e9e5df !important;\n    color: #625d56 !important;\n    opacity: 1;\n}\n\n.station-overview .v-btn--disabled .v-btn__overlay {\n    opacity: 0;\n}\n\n.station-overview .v-btn--disabled .v-btn__content > span {\n    color: inherit !important;\n}\n\n.station-overview :is(button, input, [tabindex]):focus-visible {\n    outline: 2px solid var(--station-accent);\n    outline-offset: 2px;\n}\n\n.station-overview .station-status-panel {\n    --lamp-idle: #7b8088;\n    --lamp-on: #16805f;\n    --lamp-alarm: #c3313a;\n    display: grid;\n    gap: 14px;\n}\n\n.station-overview .station-status-panel section + section {\n    padding-top: 12px;\n    border-top: 1px solid var(--station-line);\n}\n\n.station-overview .station-status-panel h2 {\n    margin: 0 0 8px;\n}\n\n.station-overview .station-status-lamps {\n    display: grid;\n    gap: 8px;\n    margin: 0;\n    padding: 0;\n    list-style: none;\n}\n\n.station-overview :is(.station-status-lamps li, .station-alarm-feed li, .nrdb-switch, .station-summary > .nrdb-ui-text) {\n    min-width: 0;\n    background: var(--station-inset);\n    border: 1px solid var(--station-line);\n    border-radius: var(--station-radius);\n}\n\n.station-overview .station-status-lamps li {\n    display: flex;\n    min-height: 54px;\n    align-items: center;\n    gap: 10px;\n    padding: 8px 12px;\n    overflow-wrap: anywhere;\n}\n\n.station-overview .station-status-light {\n    --lamp-color: var(--lamp-idle);\n    flex: 0 0 12px;\n    height: 12px;\n    border-radius: 50%;\n    background: var(--lamp-color);\n    box-shadow: 0 0 0 3px color-mix(in srgb, var(--lamp-color) 18%, transparent);\n}\n\n.station-overview .station-status-lamps.devices .station-status-light.on {\n    --lamp-color: var(--lamp-on);\n}\n\n.station-overview .station-status-lamps.alarms .station-status-light.alarm {\n    --lamp-color: var(--lamp-alarm);\n}\n\n.station-overview .station-status-text,\n.station-overview .station-alarm-ack {\n    display: block;\n    color: var(--station-muted);\n    font-size: .8125rem;\n}\n\n.station-overview .station-alarm-ack {\n    color: var(--station-accent);\n}\n\n.station-overview .station-measurement > :is(.nrdb-ui-gauge-dial, .nrdb-ui-gauge-tank--container, .nrdb-ui-gauge-tile) {\n    overflow: hidden;\n    border: 1px solid var(--station-line);\n    border-radius: var(--station-radius);\n}\n\n.station-overview .station-measurement > :is(.nrdb-ui-gauge-dial, .nrdb-ui-gauge-tank--container) {\n    padding: 10px 12px 12px;\n    background: var(--station-inset);\n}\n\n.station-overview .station-measurement .nrdb-ui-gauge-title {\n    color: var(--station-ink);\n    font-size: .9375rem;\n    font-weight: 650;\n}\n\n.station-overview .station-measurement :is(.nrdb-ui-gauge-value, .nrdb-ui-gauge-tank-labels) {\n    font-weight: 650;\n    font-variant-numeric: tabular-nums;\n}\n\n.station-overview .station-measurement .nrdb-ui-gauge-tank {\n    width: min(100%, 20rem);\n    margin-inline: auto;\n}\n\n.station-overview .station-measurement .nrdb-ui-gauge-tank--fglabel {\n    position: absolute;\n    inset: 50% auto auto 50%;\n    transform: translate(-50%, -50%);\n    width: max-content;\n    height: auto;\n    padding: 2px 10px;\n    background: #fff;\n    border: 1px solid var(--station-line);\n    border-radius: 8px;\n    color: var(--station-ink);\n    font-size: 1.6rem;\n    line-height: 1.2 !important;\n    text-shadow: none;\n}\n\n.station-overview .station-measurement .nrdb-ui-gauge-tile > label {\n    padding: 12px;\n    font-size: clamp(1rem, 1.5vw, 1.3rem);\n    font-weight: 650;\n    line-height: 1.35;\n    text-align: center;\n    overflow-wrap: anywhere;\n}\n\n.station-overview .nrdb-switch {\n    gap: 10px;\n    padding: 0 12px;\n}\n\n.station-overview .nrdb-switch > .v-label {\n    min-width: 0;\n    color: var(--station-ink);\n    font-size: .875rem;\n    font-weight: 600;\n    white-space: normal;\n    opacity: 1;\n}\n\n.station-overview .station-pressure-target-form {\n    display: grid;\n    gap: 8px;\n}\n\n.station-overview .station-pressure-target-heading,\n.station-overview .station-pressure-target-fields {\n    display: flex;\n    flex-wrap: wrap;\n    align-items: center;\n    gap: 4px 10px;\n}\n\n.station-overview .station-pressure-target-heading {\n    justify-content: space-between;\n}\n\n.station-overview .station-pressure-target-heading label {\n    font-weight: 650;\n}\n\n.station-overview .station-pressure-target-heading span {\n    color: var(--station-muted);\n    font-size: .8125rem;\n    font-variant-numeric: tabular-nums;\n}\n\n.station-overview .station-pressure-target-fields input {\n    flex: 1 1 100px;\n    min-width: 100px;\n    min-height: 44px;\n    padding: 8px 12px;\n    background: #fff;\n    border: 1px solid var(--station-line);\n    border-radius: var(--station-radius);\n    color: var(--station-ink);\n    font: inherit;\n    font-variant-numeric: tabular-nums;\n}\n\n.station-overview .station-pressure-target-fields input:focus-visible {\n    outline-offset: -2px;\n}\n\n.station-overview .station-pressure-target-fields button {\n    min-height: 44px;\n}\n\n.station-overview .station-summary > .nrdb-ui-text {\n    align-items: baseline;\n    gap: 2px 12px;\n    padding: 9px 12px;\n    font-size: .875rem;\n    font-variant-numeric: tabular-nums;\n}\n\n.station-overview .station-summary .nrdb-ui-text-label {\n    color: var(--station-muted);\n}\n\n.station-overview .station-summary .nrdb-ui-text-value {\n    color: var(--station-ink);\n    font-weight: 650;\n    overflow-wrap: anywhere;\n}\n\n.station-overview .station-alarm-feed-panel {\n    grid-column: 1 / -1 !important;\n}\n\n.station-overview .station-alarm-feed {\n    display: grid;\n    gap: 8px;\n    max-height: 32rem;\n    overflow-y: auto;\n    list-style: none;\n    margin: 0;\n    padding: 2px;\n}\n\n.station-overview .station-alarm-feed li {\n    padding: 10px 12px;\n    overflow-wrap: anywhere;\n}\n\n.station-overview .station-alarm-entry-header {\n    display: flex;\n    flex-wrap: wrap;\n    justify-content: space-between;\n    align-items: baseline;\n    gap: 2px 8px;\n    margin-bottom: 4px;\n}\n\n.station-overview .station-alarm-entry-header time,\n.station-overview .station-alarm-entry-ack {\n    color: var(--station-muted);\n    font-size: .8125rem;\n    font-variant-numeric: tabular-nums;\n}\n\n.station-overview .station-alarm-entry-ack {\n    margin-top: 5px;\n    color: #874907;\n}\n\n.station-overview .station-alarm-entry-ack.acknowledged {\n    color: var(--station-accent);\n}\n\n.station-overview .station-alarm-feed-empty {\n    margin: 0;\n    color: var(--station-muted);\n}\n\n@media (min-width: 360px) {\n    .station-overview .station-status-lamps {\n        grid-template-columns: repeat(2, minmax(0, 1fr));\n    }\n}\n\n@media (min-width: 768px) {\n    .station-overview .station-alarm-feed-panel {\n        grid-column: 7 / -1 !important;\n        grid-row: 2 / span 2;\n        align-self: start;\n    }\n}\n\n@media (min-width: 992px) {\n    .station-overview .station-status-lamps.alarms,\n    .station-overview .station-status-lamps.devices {\n        grid-template-columns: repeat(4, minmax(0, 1fr));\n    }\n}\n\n@media (max-width: 575px) {\n    .station-overview {\n        --station-padding: 12px;\n    }\n    .station-overview .station-status-lamps li {\n        padding: 8px;\n    }\n    .station-overview .station-summary > .nrdb-ui-text {\n        flex-wrap: wrap;\n    }\n}\n",
+    "storeOutMessages": false,
+    "passthru": false,
+    "resendOnRefresh": false,
+    "templateScope": "page:style",
+    "className": "",
+    "x": 1260,
+    "y": 450,
+    "wires": [
+      []
+    ]
+  }
+]
